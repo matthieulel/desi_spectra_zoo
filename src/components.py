@@ -567,10 +567,11 @@ def create_filter_panel():
     z_range = ranges.get("Z", (0, 5))
     ebv_range = ranges.get("EBV", (0, 1))
 
-    # Round for nicer slider bounds
-    z_min_val = max(0, round(z_range[0], 2))
-    z_max_val = round(z_range[1] + 0.01, 2)
-    ebv_max_val = round(ebv_range[1] + 0.01, 3)
+    import math
+    # Use floor/ceil so slider bounds always cover ALL data values
+    z_min_val = math.floor(z_range[0] * 100) / 100   # e.g. -0.003 → -0.01
+    z_max_val = math.ceil(z_range[1] * 100) / 100     # e.g. 6.437 → 6.44
+    ebv_max_val = math.ceil(ebv_range[1] * 1000) / 1000  # e.g. 0.876 → 0.876
 
     return html.Div([
         # Collapsible header
@@ -747,8 +748,34 @@ def create_layout():
             ),
 
             # Main arena: spectrum display + annotation buttons
-            html.Div(id="spectrum-container",
-                     style={"position": "relative", "zIndex": "10"}),
+            html.Div(
+                html.Div(
+                    [
+                        dbc.Spinner(
+                            color="warning",
+                            spinner_style={"width": "3rem", "height": "3rem"},
+                        ),
+                        html.Div(
+                            "Loading first spectrum...",
+                            style={
+                                "marginTop": "16px",
+                                "fontFamily": "'Outfit', sans-serif",
+                                "fontSize": "0.85rem",
+                                "color": "rgba(255,255,255,0.4)",
+                            },
+                        ),
+                    ],
+                    style={
+                        "display": "flex",
+                        "flexDirection": "column",
+                        "alignItems": "center",
+                        "justifyContent": "center",
+                        "padding": "60px 0",
+                    },
+                ),
+                id="spectrum-container",
+                style={"position": "relative", "zIndex": "10"},
+            ),
 
             html.Div(id="annotation-buttons-container",
                      style={

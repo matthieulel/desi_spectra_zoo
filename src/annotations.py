@@ -218,7 +218,7 @@ def select_next_spectrum(filters: dict | None = None) -> int:
     Prefers un-annotated spectra; favours those whose plots are already cached.
     If filters is provided, restricts to matching spectra.
     """
-    from src.spectrum_data import get_filtered_pool
+    from src.spectrum_data import get_filtered_pool, is_plot_cached
 
     with _lock:
         if _state is None:
@@ -238,7 +238,11 @@ def select_next_spectrum(filters: dict | None = None) -> int:
     if not unannotated:
         unannotated = pool  # all done — cycle again
 
-    return random.choice(unannotated)
+    # Prefer spectra whose plots are already generated (avoids broken images
+    # while the background thread is still downloading data)
+    cached = [idx for idx in unannotated if is_plot_cached(idx)]
+    source = cached if cached else unannotated
+    return random.choice(source)
 
 
 def get_stats() -> dict:

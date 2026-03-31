@@ -1,8 +1,11 @@
 """DESI spectrum data: streaming loader, plot generation, and caching.
 
-Two-pass streaming:
-- Pass 1: metadata-only streaming (fast, all spectra)
-- Pass 2: full spectrum streaming for plot generation (background)
+Architecture:
+- Full metadata index: ALL rows' metadata loaded at startup (no spectrum arrays).
+  Enables filtering across the entire dataset.
+- On-demand spectrum fetch: when filters select new spectra, their spectrum data
+  is downloaded in background and plots generated progressively.
+- Initial quick pool: a small batch of spectra with full data for immediate display.
 """
 
 from __future__ import annotations
@@ -45,12 +48,26 @@ LINES = {
 _BG_COLOR = "#0a0a1e"
 _SHUFFLE_BUFFER = 200
 
+_META_COLUMNS = [
+    ID_COLUMN, "Z", "ZERR", "ZWARN", "EBV",
+    "FLUX_G", "FLUX_R", "FLUX_Z",
+    "FIBERFLUX_G", "FIBERFLUX_R", "FIBERFLUX_Z",
+]
+
 # ---------------------------------------------------------------------------
 # State
 # ---------------------------------------------------------------------------
 _lock = threading.Lock()
-_metadata_cache: dict[int, dict] = {}
-_row_cache: dict[int, dict] = {}  # full row data for on-demand plot generation
+_metadata_cache: dict[int, dict] = {}  # active pool metadata (initial + fetched)
+_row_cache: dict[int, dict] = {}       # full row data for plot generation
+
+# Full metadata index: ALL dataset rows (dataset-order index → metadata)
+_full_metadata: dict[int, dict] = {}
+_full_metadata_ready = threading.Event()
+_full_metadata_total: int = 0  # total rows in dataset
+
+# Background fetch control
+_fetch_cancel = threading.Event()
 
 _plot_dir = Path(PLOT_CACHE_DIR)
 
@@ -59,11 +76,10 @@ _plot_dir = Path(PLOT_CACHE_DIR)
 # Streaming dataset factory
 # ---------------------------------------------------------------------------
 
-def _make_dataset(seed: int, pool_size: int, with_spectrum: bool = True):
-    """Return a shuffled, length-limited streaming dataset iterator.
+def _make_streaming_dataset(with_spectrum: bool = True):
+    """Return a sequential streaming dataset iterator over ALL rows.
 
-    with_spectrum=False skips the spectrum column entirely at the Parquet level.
-    Both modes use the same seed+buffer so row i is always the same spectrum.
+    with_spectrum=False skips the spectrum column at the Parquet level.
     """
     from datasets import load_dataset
 
@@ -78,17 +94,28 @@ def _make_dataset(seed: int, pool_size: int, with_spectrum: bool = True):
     features = getattr(ds, "features", None) or {}
 
     if not with_spectrum:
-        meta_cols = [c for c in [
-            ID_COLUMN, "Z", "ZERR", "ZWARN", "EBV",
-            "FLUX_G", "FLUX_R", "FLUX_Z",
-            "FIBERFLUX_G", "FIBERFLUX_R", "FIBERFLUX_Z",
-        ] if c in features]
+        meta_cols = [c for c in _META_COLUMNS if c in features]
         if meta_cols:
             ds = ds.select_columns(meta_cols)
 
-    ds = ds.shuffle(seed=seed, buffer_size=_SHUFFLE_BUFFER)
-    ds = ds.take(pool_size)
-    return iter(ds)
+    return ds
+
+
+def _row_to_meta(row: dict) -> dict:
+    """Extract metadata fields from a dataset row."""
+    return {
+        ID_COLUMN: row.get(ID_COLUMN),
+        "Z": row.get("Z", 0),
+        "ZERR": row.get("ZERR", 0),
+        "ZWARN": row.get("ZWARN", False),
+        "EBV": row.get("EBV", 0),
+        "FLUX_G": row.get("FLUX_G", 0),
+        "FLUX_R": row.get("FLUX_R", 0),
+        "FLUX_Z": row.get("FLUX_Z", 0),
+        "FIBERFLUX_G": row.get("FIBERFLUX_G", 0),
+        "FIBERFLUX_R": row.get("FIBERFLUX_R", 0),
+        "FIBERFLUX_Z": row.get("FIBERFLUX_Z", 0),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -101,10 +128,18 @@ def register_metadata(metadata_map: dict[int, dict]):
         _metadata_cache.update(metadata_map)
 
 
+def _get_meta(row_index: int) -> dict | None:
+    """Get metadata for a row, preferring full index, falling back to active cache."""
+    with _lock:
+        meta = _full_metadata.get(row_index)
+        if meta is None:
+            meta = _metadata_cache.get(row_index)
+    return meta
+
+
 def get_display_name(row_index: int) -> str:
     """Return a human-readable name for a spectrum."""
-    with _lock:
-        meta = _metadata_cache.get(row_index)
+    meta = _get_meta(row_index)
     if meta is not None:
         id_val = meta.get(ID_COLUMN)
         if id_val is not None:
@@ -114,8 +149,7 @@ def get_display_name(row_index: int) -> str:
 
 def get_display_info(row_index: int) -> dict:
     """Return full metadata for display (object_id, Z, ZERR, ZWARN, EBV)."""
-    with _lock:
-        meta = _metadata_cache.get(row_index)
+    meta = _get_meta(row_index)
     if meta:
         return {
             "object_id": str(meta.get(ID_COLUMN, f"Spectrum #{row_index}")),
@@ -129,23 +163,16 @@ def get_display_info(row_index: int) -> dict:
 
 
 def find_by_object_id(search_id: str) -> int | None:
-    """Find the pool index for a given object ID string. Returns None if not found."""
+    """Find the dataset index for a given object ID string."""
     search_id = search_id.strip()
     if not search_id:
         return None
+    # Search full index first, then active cache
     with _lock:
-        for idx, meta in _metadata_cache.items():
+        source = _full_metadata if _full_metadata else _metadata_cache
+        for idx, meta in source.items():
             if str(meta.get(ID_COLUMN, "")) == search_id:
                 return idx
-    return None
-
-
-def get_row_index_by_id(display_name: str) -> int | None:
-    """Reverse-lookup: return the row index for a given display name, or None."""
-    with _lock:
-        for row_index, meta in _metadata_cache.items():
-            if meta is not None and str(meta.get(ID_COLUMN)) == display_name:
-                return row_index
     return None
 
 
@@ -341,51 +368,52 @@ def sample_pool_streaming(
     seed: int | None = None,
     prefetch_plots: int = 4,
 ) -> tuple[list[int], dict[int, dict], int]:
-    """Build the spectrum pool, caching a small batch of plots before returning.
+    """Build the initial quick pool and start full metadata loading in background.
 
-    Two-pass streaming approach:
-    - Pass 1: metadata only (fast, all spectra) — no spectrum arrays downloaded
-    - Pass 2: full rows for plot generation — first N sync, rest background
+    Uses **sequential dataset-order** indexing (no shuffle) so that the initial
+    pool indices are consistent with the full metadata index loaded later.
+
+    1. Streams metadata for first `pool_size` rows (sequential, fast).
+    2. Streams spectrum data for the first `prefetch_plots` synchronously.
+    3. Continues spectrum data for the rest in background.
+    4. Starts a background thread to load ALL metadata (full dataset index).
 
     Returns:
-        ids: sequential ints 0..N-1
+        ids: dataset-order ints 0..pool_size-1
         metadata_map: {id -> metadata dict}
-        seed: seed used
+        seed: kept for API compat
     """
     if seed is None:
         seed = random.randint(0, 2**32 - 1)
 
     _plot_dir.mkdir(parents=True, exist_ok=True)
 
-    # Pass 1: metadata only — fast, no spectrum data downloaded
-    logger.info("Streaming metadata for %d spectra (seed=%d)...", pool_size, seed)
+    # --- Phase 1: metadata for first pool_size rows (sequential, fast) ---
+    logger.info("Streaming metadata for initial pool of %d spectra (sequential)...",
+                pool_size)
+
+    ds_meta = _make_streaming_dataset(with_spectrum=False)
+
     ids: list[int] = []
     metadata_map: dict[int, dict] = {}
-
-    for i, row in enumerate(_make_dataset(seed, pool_size, with_spectrum=False)):
-        metadata_map[i] = {
-            ID_COLUMN: row.get(ID_COLUMN),
-            "Z": row.get("Z", 0),
-            "ZERR": row.get("ZERR", 0),
-            "ZWARN": row.get("ZWARN", False),
-            "EBV": row.get("EBV", 0),
-            "FLUX_G": row.get("FLUX_G", 0),
-            "FLUX_R": row.get("FLUX_R", 0),
-            "FLUX_Z": row.get("FLUX_Z", 0),
-            "FIBERFLUX_G": row.get("FIBERFLUX_G", 0),
-            "FIBERFLUX_R": row.get("FIBERFLUX_R", 0),
-            "FIBERFLUX_Z": row.get("FIBERFLUX_Z", 0),
-        }
+    for i, row in enumerate(ds_meta):
+        if i >= pool_size:
+            break
+        metadata_map[i] = _row_to_meta(row)
         ids.append(i)
 
-    logger.info("All %d spectrum IDs ready", len(ids))
+    logger.info("All %d initial spectrum IDs ready", len(ids))
 
-    # Pass 2: full rows for plot generation — same seed => same row order
-    spec_it = _make_dataset(seed, pool_size, with_spectrum=True)
+    # --- Phase 2: spectrum data for first N plots (synchronous) ---
+    ds_full = _make_streaming_dataset(with_spectrum=True)
+    spec_it = iter(ds_full)
     sync_count = min(prefetch_plots, pool_size)
 
     for i in range(sync_count):
-        row = next(spec_it)
+        try:
+            row = next(spec_it)
+        except StopIteration:
+            break
         with _lock:
             _row_cache[i] = row
         if not is_plot_cached(i):
@@ -396,43 +424,164 @@ def sample_pool_streaming(
                 logger.warning("Plot generation failed for spectrum %d: %s", i, e)
         logger.info("Pre-fetched plot %d/%d", i + 1, sync_count)
 
-    logger.info("%d plots cached — app ready, %d remaining in background",
+    logger.info("%d plots cached — app ready, %d remaining after metadata load",
                 sync_count, pool_size - sync_count)
 
-    if sync_count < pool_size:
-        def _bg():
-            for i in range(sync_count, pool_size):
+    # --- Background: full metadata FIRST, then remaining initial pool spectra ---
+    # Serializing avoids bandwidth competition between two concurrent streams.
+    _pool_size_for_bg = pool_size
+    _sync_count_for_bg = sync_count
+
+    def _bg_metadata_then_spectra():
+        # 1) Load full metadata index (metadata-only, fast)
+        _load_full_metadata_index()
+
+        # 2) Load remaining initial pool spectra (with spectrum data)
+        logger.info("Now loading remaining initial pool spectra %d-%d...",
+                     _sync_count_for_bg, _pool_size_for_bg - 1)
+        ds = _make_streaming_dataset(with_spectrum=True)
+        for i, row in enumerate(ds):
+            if _fetch_cancel.is_set():
+                logger.info("Initial pool loading cancelled by fetch_cancel")
+                break
+            if i < _sync_count_for_bg:
+                continue
+            if i >= _pool_size_for_bg:
+                break
+            with _lock:
+                _row_cache[i] = row
+            if not is_plot_cached(i):
                 try:
-                    row = next(spec_it)
-                    with _lock:
-                        _row_cache[i] = row
-                    if not is_plot_cached(i):
-                        png_bytes = _generate_plot(i, row)
-                        (_plot_dir / f"{i}.png").write_bytes(png_bytes)
-                except StopIteration:
-                    break
+                    png_bytes = _generate_plot(i, row)
+                    (_plot_dir / f"{i}.png").write_bytes(png_bytes)
                 except Exception as e:
                     logger.warning("Background plot error at spectrum %d: %s", i, e)
-            logger.info("Background plot generation complete")
+        logger.info("Initial pool plot generation complete")
 
-        threading.Thread(target=_bg, daemon=True).start()
+    threading.Thread(target=_bg_metadata_then_spectra, daemon=True).start()
 
     return ids, metadata_map, seed
 
 
-def get_pool() -> list[int]:
-    """Return the current pool indices."""
+# ---------------------------------------------------------------------------
+# Full metadata index (all dataset rows)
+# ---------------------------------------------------------------------------
+
+def _load_full_metadata_index():
+    """Stream ALL dataset rows (metadata-only) to build the full index.
+
+    Runs in background at startup. Updates _full_metadata incrementally
+    every 10K rows so filters can work on partial data during loading.
+    """
+    global _full_metadata, _full_metadata_total
+
+    logger.info("Loading full metadata index (all rows, metadata-only)...")
+
+    try:
+        ds = _make_streaming_dataset(with_spectrum=False)
+        temp: dict[int, dict] = {}
+        for i, row in enumerate(ds):
+            temp[i] = _row_to_meta(row)
+            if (i + 1) % 10000 == 0:
+                logger.info("Metadata indexed: %d rows...", i + 1)
+                # Publish partial index so filters work on available data
+                with _lock:
+                    _full_metadata = dict(temp)
+                    _full_metadata_total = len(temp)
+
+        with _lock:
+            _full_metadata = temp
+            _full_metadata_total = len(temp)
+        _full_metadata_ready.set()
+        logger.info("Full metadata index ready: %d rows", len(temp))
+
+    except Exception as e:
+        logger.error("Failed to load full metadata index: %s", e)
+        _full_metadata_ready.set()  # unblock waiters even on failure
+
+
+def is_full_metadata_ready() -> bool:
+    """Check if the full metadata index has finished loading."""
+    return _full_metadata_ready.is_set()
+
+
+def get_full_metadata_count() -> int:
+    """Return total number of rows in the full metadata index (0 if not ready)."""
     with _lock:
+        return _full_metadata_total
+
+
+# ---------------------------------------------------------------------------
+# On-demand spectrum fetching
+# ---------------------------------------------------------------------------
+
+def fetch_spectra_for_indices(indices: list[int]) -> None:
+    """Download spectrum data + generate plots for given dataset-order indices.
+
+    Streams through the dataset sequentially, collecting only the needed rows.
+    Called in a background thread when filters select new spectra.
+    """
+    # Only fetch indices that aren't already cached
+    needed = [i for i in indices if not is_plot_cached(i) and i not in _row_cache]
+    if not needed:
+        return
+
+    _fetch_cancel.clear()
+    target_set = set(needed)
+    max_idx = max(needed)
+
+    logger.info("Fetching spectrum data for %d spectra (up to idx %d)...",
+                len(target_set), max_idx)
+
+    try:
+        ds = _make_streaming_dataset(with_spectrum=True)
+        for i, row in enumerate(ds):
+            if _fetch_cancel.is_set():
+                logger.info("Spectrum fetch cancelled")
+                return
+            if i in target_set:
+                with _lock:
+                    _row_cache[i] = row
+                    _metadata_cache[i] = _row_to_meta(row)
+                if not is_plot_cached(i):
+                    try:
+                        png_bytes = _generate_plot(i, row)
+                        _plot_dir.mkdir(parents=True, exist_ok=True)
+                        (_plot_dir / f"{i}.png").write_bytes(png_bytes)
+                    except Exception as e:
+                        logger.warning("Plot error for spectrum %d: %s", i, e)
+                target_set.discard(i)
+                if not target_set:
+                    break
+            if i > max_idx:
+                break
+
+        logger.info("Spectrum fetch complete (%d remaining)", len(target_set))
+
+    except Exception as e:
+        logger.error("Spectrum fetch failed: %s", e)
+
+
+def cancel_fetch():
+    """Signal the background fetch thread to stop."""
+    _fetch_cancel.set()
+
+
+def get_pool() -> list[int]:
+    """Return the current pool indices (all indices with metadata)."""
+    with _lock:
+        if _full_metadata:
+            return sorted(_full_metadata.keys())
         return sorted(_metadata_cache.keys())
 
 
 def get_metadata_ranges() -> dict:
-    """Compute min/max for numeric metadata across the pool.
+    """Compute min/max for numeric metadata.
 
-    Used by the UI to set slider ranges.
+    Uses full index if available, else falls back to active pool.
     """
     with _lock:
-        metas = list(_metadata_cache.values())
+        metas = list(_full_metadata.values()) if _full_metadata else list(_metadata_cache.values())
     if not metas:
         return {}
 
@@ -452,16 +601,12 @@ def get_metadata_ranges() -> dict:
 
 
 def get_filtered_pool(filters: dict) -> list[int]:
-    """Return pool indices matching the given filters.
+    """Return dataset indices matching the given filters.
 
-    filters is a dict with optional keys:
-      z_min, z_max: redshift range
-      exclude_zwarn: bool
-      ebv_max: max EBV
-      snr_min: minimum S/N (approximated from FLUX_R if available)
+    Uses full metadata index if available, otherwise the active pool.
     """
     with _lock:
-        metas = dict(_metadata_cache)
+        metas = dict(_full_metadata) if _full_metadata else dict(_metadata_cache)
 
     z_min = filters.get("z_min")
     z_max = filters.get("z_max")

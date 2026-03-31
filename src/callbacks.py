@@ -1,5 +1,7 @@
 """Dash callbacks for DESI Spectra Zoo."""
 
+import random
+import threading
 import uuid
 import logging
 
@@ -9,7 +11,11 @@ from dash.exceptions import PreventUpdate
 
 from src import annotations
 from src.hf_logging import log_annotation_event
-from src.spectrum_data import ensure_plot, get_filtered_pool, find_by_object_id
+from src.spectrum_data import (
+    ensure_plot, get_filtered_pool, find_by_object_id,
+    is_plot_cached, fetch_spectra_for_indices, cancel_fetch,
+    is_full_metadata_ready, get_full_metadata_count,
+)
 from src.components import (
     create_spectrum_display,
     create_annotation_buttons,
@@ -26,13 +32,34 @@ _CAT_BY_BTN_ID = {f"annotation-btn-{cat['id']}": cat["id"] for cat in ANNOTATION
 
 
 def _parse_filters(z_range, ebv_max, exclude_zwarn):
-    """Build a filters dict from UI control values."""
+    """Build a filters dict from UI control values.
+
+    Filters are only applied when the user has actually moved a slider
+    away from its default (extreme) position. This avoids excluding
+    spectra due to rounding of slider bounds.
+    """
+    from src.spectrum_data import get_metadata_ranges
+    import math
+
     filters = {}
+    ranges = get_metadata_ranges()
+
     if z_range and len(z_range) == 2:
-        filters["z_min"] = z_range[0]
-        filters["z_max"] = z_range[1]
+        real_z = ranges.get("Z", (0, 5))
+        slider_z_min = math.floor(real_z[0] * 100) / 100
+        slider_z_max = math.ceil(real_z[1] * 100) / 100
+        # Only apply if user moved the slider away from its default bound
+        if z_range[0] > slider_z_min:
+            filters["z_min"] = z_range[0]
+        if z_range[1] < slider_z_max:
+            filters["z_max"] = z_range[1]
+
     if ebv_max is not None:
-        filters["ebv_max"] = ebv_max
+        real_ebv = ranges.get("EBV", (0, 1))
+        slider_ebv_max = math.ceil(real_ebv[1] * 1000) / 1000
+        if ebv_max < slider_ebv_max:
+            filters["ebv_max"] = ebv_max
+
     if exclude_zwarn:
         filters["exclude_zwarn"] = True
     return filters
@@ -62,6 +89,11 @@ def register_callbacks(app):
         stats = annotations.get_stats()
         recent = annotations.get_recent()
         pool_count = len(get_filtered_pool({}))
+        total = get_full_metadata_count()
+        if is_full_metadata_ready() and total:
+            count_label = f"{pool_count} / {total} spectra"
+        else:
+            count_label = f"{pool_count} spectra"
         return (
             create_spectrum_display(idx),
             create_annotation_buttons(),
@@ -70,7 +102,7 @@ def register_callbacks(app):
             session_id,
             stats,
             create_recent_rows(recent),
-            f"{pool_count} spectra",
+            count_label,
         )
 
     # ---------- Annotation click ----------
@@ -135,6 +167,30 @@ def register_callbacks(app):
         stats = annotations.get_stats()
         recent = annotations.get_recent()
 
+        if not is_plot_cached(next_idx):
+            # Spectrum data not yet downloaded — trigger background fetch
+            threading.Thread(
+                target=fetch_spectra_for_indices,
+                args=([next_idx],),
+                daemon=True,
+            ).start()
+            return (
+                html.Div(
+                    "Fetching next spectrum... Click Skip to retry.",
+                    style={
+                        "textAlign": "center",
+                        "padding": "40px",
+                        "color": "rgba(255,213,79,0.6)",
+                        "fontFamily": "'Outfit', sans-serif",
+                    },
+                ),
+                next_idx,
+                ann_count + 1,
+                create_stats_panel(stats),
+                stats,
+                create_recent_rows(recent),
+            )
+
         return (
             create_spectrum_display(next_idx),
             next_idx,
@@ -162,6 +218,24 @@ def register_callbacks(app):
             raise PreventUpdate
         next_idx = annotations.select_next_spectrum(filters=active_filters or {})
         ensure_plot(next_idx)
+        if not is_plot_cached(next_idx):
+            threading.Thread(
+                target=fetch_spectra_for_indices,
+                args=([next_idx],),
+                daemon=True,
+            ).start()
+            return (
+                html.Div(
+                    "Fetching next spectrum... Click Skip to retry.",
+                    style={
+                        "textAlign": "center",
+                        "padding": "40px",
+                        "color": "rgba(255,213,79,0.6)",
+                        "fontFamily": "'Outfit', sans-serif",
+                    },
+                ),
+                next_idx,
+            )
         return create_spectrum_display(next_idx), next_idx
 
     # ---------- Apply filters ----------
@@ -188,10 +262,17 @@ def register_callbacks(app):
         matched = get_filtered_pool(filters)
         count = len(matched)
 
+        full_ready = is_full_metadata_ready()
+        total = get_full_metadata_count()
+        if full_ready and total:
+            source_label = f" / {total}"
+        else:
+            source_label = ""
+
         if count == 0:
             return (
                 filters,
-                "0 spectra — try relaxing filters",
+                f"0{source_label} spectra — try relaxing filters",
                 html.Div(
                     "No spectra match these filters. Try adjusting the ranges.",
                     style={
@@ -204,11 +285,43 @@ def register_callbacks(app):
                 dash.no_update,
             )
 
+        # Pick a random sample of up to 500 to fetch spectra for
+        MAX_FETCH = 500
+        to_fetch = random.sample(matched, min(MAX_FETCH, len(matched)))
+
+        # Start background download for spectra not yet cached
+        cancel_fetch()  # cancel any in-progress fetch
+        threading.Thread(
+            target=fetch_spectra_for_indices,
+            args=(to_fetch,),
+            daemon=True,
+        ).start()
+
+        # Show a spectrum that's already cached, or the first one to fetch
         next_idx = annotations.select_next_spectrum(filters=filters)
         ensure_plot(next_idx)
+
+        count_label = f"{count}{source_label} spectra"
+        if not is_plot_cached(next_idx):
+            return (
+                filters,
+                count_label + " (fetching...)",
+                html.Div(
+                    f"Fetching spectrum data... ({count} match). "
+                    "Try again in a few seconds.",
+                    style={
+                        "textAlign": "center",
+                        "padding": "40px",
+                        "color": "rgba(255,213,79,0.6)",
+                        "fontFamily": "'Outfit', sans-serif",
+                    },
+                ),
+                dash.no_update,
+            )
+
         return (
             filters,
-            f"{count} spectra",
+            count_label,
             create_spectrum_display(next_idx),
             next_idx,
         )
@@ -229,6 +342,25 @@ def register_callbacks(app):
         idx = find_by_object_id(object_id_value)
         if idx is None:
             raise PreventUpdate
+        # If not cached, fetch on-demand in background then show loading msg
+        if not is_plot_cached(idx):
+            threading.Thread(
+                target=fetch_spectra_for_indices,
+                args=([idx],),
+                daemon=True,
+            ).start()
+            return (
+                html.Div(
+                    f"Fetching spectrum {object_id_value}... Click Skip or retry in a few seconds.",
+                    style={
+                        "textAlign": "center",
+                        "padding": "40px",
+                        "color": "rgba(255,213,79,0.6)",
+                        "fontFamily": "'Outfit', sans-serif",
+                    },
+                ),
+                idx,
+            )
         ensure_plot(idx)
         return create_spectrum_display(idx), idx
 

@@ -36,10 +36,14 @@ python app.py
 
 ## Key Patterns
 
+- **Full dataset filtering**: All ~100K rows' metadata is streamed at startup (metadata-only, no spectrum arrays). Once loaded, filters operate on the entire dataset. Metadata is published incrementally every 10K rows.
+- **On-demand spectrum fetching**: When filters select spectra outside the initial pool, their spectrum data is fetched in a background thread and plots generated progressively.
+- **Sequential dataset-order indexing**: All indices (initial pool, full metadata, annotations) use consistent dataset-order indices (0..N-1). No shuffle is used to avoid index space collisions.
+- **Serialized background tasks**: Full metadata loads first (undisturbed ~8 min), then remaining initial pool spectra (~7 min). This avoids bandwidth competition between concurrent HF streams.
 - **Annotation state** is thread-safe (`threading.Lock`) and saved to `state/annotations.json` on every annotation, synced to HF Hub periodically
 - **Spectrum selection** picks random un-annotated spectra; prefers those with cached plots for instant display
 - **Annotation categories** are configurable in `dataset_config.yaml` (Galaxy, Star, QSO, Interesting, Bad Data)
-- **Spectrum filters** (redshift range, S/N, ZWARN) are configurable in `dataset_config.yaml`
+- **Spectrum filters** (redshift range, EBV, ZWARN) are configurable in `dataset_config.yaml`
 - **Spectrum plots** are generated with matplotlib and cached as PNGs on disk (`cache/plots/`)
 - **Background pre-fetch** thread downloads and renders remaining spectra after the app starts (first 4 are synchronous)
 - **Callbacks** use Dash `ctx.triggered_id` to determine which annotation button was clicked
