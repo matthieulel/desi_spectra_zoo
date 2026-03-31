@@ -36,7 +36,7 @@ def create_app() -> dash.Dash:
         path = get_plot_path(row_index)
         if path is None:
             abort(404)
-        return send_file(path, mimetype="image/png")
+        return send_file(str(path.resolve()), mimetype="image/png")
 
     # Stream the spectrum pool with the fixed seed
     logger.info("Streaming pool of %d spectra (seed=%d)…", POOL_SIZE, POOL_SEED)
