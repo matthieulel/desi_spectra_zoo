@@ -1,6 +1,6 @@
 dash==2.14.1
 dash-bootstrap-components==1.5.0
-gunicorn==21.2.0
+gunicorn==22.0.0
 huggingface-hub>=0.33.5
 datasets
 numpy
