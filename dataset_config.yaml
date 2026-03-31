@@ -1,0 +1,55 @@
+# DESI Spectra Zoo – Configuration
+# =================================
+
+app_name: "DESI Spectra Zoo"
+app_tagline: "Expert spectrum annotation for DESI"
+
+# Data source
+dataset_id: "MultimodalUniverse/desi"
+config: "default"
+split: "train"
+pool_size: 500
+pool_seed: 42
+plot_cache_dir: "cache/plots"
+
+# ---------------------------------------------------------------------------
+# Spectrum selection filters
+# Set values to enable a filter, leave as null (or remove) to disable.
+# These control which spectra are included in the annotation pool.
+# ---------------------------------------------------------------------------
+filters:
+  min_redshift: null    # e.g. 0.5 – only show spectra with z > this value
+  max_redshift: null    # e.g. 3.0 – only show spectra with z < this value
+  min_snr: null         # e.g. 5.0 – minimum median signal-to-noise ratio
+  exclude_zwarn: false  # true = exclude spectra flagged with ZWARN
+
+# ---------------------------------------------------------------------------
+# Annotation categories
+# Each entry becomes a button in the UI. Add, remove, or reorder freely.
+# Fields: id (unique key), label (display text), icon (FontAwesome 5), color
+# ---------------------------------------------------------------------------
+annotation_categories:
+  - id: "galaxy"
+    label: "Galaxy"
+    icon: "fa-circle"
+    color: "#42a5f5"
+
+  - id: "star"
+    label: "Star"
+    icon: "fa-star"
+    color: "#ffd54f"
+
+  - id: "qso"
+    label: "QSO"
+    icon: "fa-bolt"
+    color: "#ef5350"
+
+  - id: "interesting"
+    label: "Interesting"
+    icon: "fa-gem"
+    color: "#ab47bc"
+
+  - id: "bad_data"
+    label: "Bad Data"
+    icon: "fa-times-circle"
+    color: "#78909c"
