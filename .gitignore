@@ -208,7 +208,7 @@ __marimo__/
 
 
 # cache
-cache/cache/
+cache/*
 state/
 __pycache__/
 .env
