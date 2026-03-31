@@ -574,6 +574,10 @@ def create_filter_panel():
     ebv_max_val = math.ceil(ebv_range[1] * 1000) / 1000  # e.g. 0.876 → 0.876
 
     return html.Div([
+        # Store slider bounds so callbacks can compare against them
+        dcc.Store(id="slider-bounds-data", data={
+            "z_min": z_min_val, "z_max": z_max_val, "ebv_max": ebv_max_val,
+        }),
         # Collapsible header
         html.Div(
             [
@@ -748,33 +752,38 @@ def create_layout():
             ),
 
             # Main arena: spectrum display + annotation buttons
-            html.Div(
+            dcc.Loading(
                 html.Div(
-                    [
-                        dbc.Spinner(
-                            color="warning",
-                            spinner_style={"width": "3rem", "height": "3rem"},
-                        ),
-                        html.Div(
-                            "Loading first spectrum...",
-                            style={
-                                "marginTop": "16px",
-                                "fontFamily": "'Outfit', sans-serif",
-                                "fontSize": "0.85rem",
-                                "color": "rgba(255,255,255,0.4)",
-                            },
-                        ),
-                    ],
-                    style={
-                        "display": "flex",
-                        "flexDirection": "column",
-                        "alignItems": "center",
-                        "justifyContent": "center",
-                        "padding": "60px 0",
-                    },
+                    html.Div(
+                        [
+                            dbc.Spinner(
+                                color="warning",
+                                spinner_style={"width": "3rem", "height": "3rem"},
+                            ),
+                            html.Div(
+                                "Loading first spectrum...",
+                                style={
+                                    "marginTop": "16px",
+                                    "fontFamily": "'Outfit', sans-serif",
+                                    "fontSize": "0.85rem",
+                                    "color": "rgba(255,255,255,0.4)",
+                                },
+                            ),
+                        ],
+                        style={
+                            "display": "flex",
+                            "flexDirection": "column",
+                            "alignItems": "center",
+                            "justifyContent": "center",
+                            "padding": "60px 0",
+                        },
+                    ),
+                    id="spectrum-container",
+                    style={"position": "relative", "zIndex": "10"},
                 ),
-                id="spectrum-container",
-                style={"position": "relative", "zIndex": "10"},
+                type="circle",
+                color="#FFD54F",
+                style={"minHeight": "200px"},
             ),
 
             html.Div(id="annotation-buttons-container",

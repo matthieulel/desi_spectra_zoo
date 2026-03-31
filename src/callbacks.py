@@ -31,33 +31,28 @@ _ANNOTATION_BTN_IDS = [f"annotation-btn-{cat['id']}" for cat in ANNOTATION_CATEG
 _CAT_BY_BTN_ID = {f"annotation-btn-{cat['id']}": cat["id"] for cat in ANNOTATION_CATEGORIES}
 
 
-def _parse_filters(z_range, ebv_max, exclude_zwarn):
+def _parse_filters(z_range, ebv_max, exclude_zwarn, slider_bounds=None):
     """Build a filters dict from UI control values.
 
     Filters are only applied when the user has actually moved a slider
-    away from its default (extreme) position. This avoids excluding
-    spectra due to rounding of slider bounds.
+    away from its default (extreme) position.  *slider_bounds* comes
+    from the dcc.Store set at layout creation so we compare against the
+    actual slider min/max, not the (possibly wider) live metadata range.
     """
-    from src.spectrum_data import get_metadata_ranges
-    import math
-
     filters = {}
-    ranges = get_metadata_ranges()
+    bounds = slider_bounds or {}
 
     if z_range and len(z_range) == 2:
-        real_z = ranges.get("Z", (0, 5))
-        slider_z_min = math.floor(real_z[0] * 100) / 100
-        slider_z_max = math.ceil(real_z[1] * 100) / 100
-        # Only apply if user moved the slider away from its default bound
-        if z_range[0] > slider_z_min:
+        sb_z_min = bounds.get("z_min", z_range[0])
+        sb_z_max = bounds.get("z_max", z_range[1])
+        if z_range[0] > sb_z_min:
             filters["z_min"] = z_range[0]
-        if z_range[1] < slider_z_max:
+        if z_range[1] < sb_z_max:
             filters["z_max"] = z_range[1]
 
     if ebv_max is not None:
-        real_ebv = ranges.get("EBV", (0, 1))
-        slider_ebv_max = math.ceil(real_ebv[1] * 1000) / 1000
-        if ebv_max < slider_ebv_max:
+        sb_ebv_max = bounds.get("ebv_max", ebv_max)
+        if ebv_max < sb_ebv_max:
             filters["ebv_max"] = ebv_max
 
     if exclude_zwarn:
@@ -251,14 +246,15 @@ def register_callbacks(app):
             State("filter-z-range", "value"),
             State("filter-ebv-max", "value"),
             State("filter-exclude-zwarn", "value"),
+            State("slider-bounds-data", "data"),
         ],
         prevent_initial_call=True,
     )
-    def apply_filters(n_clicks, z_range, ebv_max, exclude_zwarn):
+    def apply_filters(n_clicks, z_range, ebv_max, exclude_zwarn, slider_bounds):
         if not n_clicks:
             raise PreventUpdate
 
-        filters = _parse_filters(z_range, ebv_max, exclude_zwarn)
+        filters = _parse_filters(z_range, ebv_max, exclude_zwarn, slider_bounds)
         matched = get_filtered_pool(filters)
         count = len(matched)
 
