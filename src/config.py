@@ -23,7 +23,7 @@ SPECTRUM_COLUMN = os.getenv("SPECTRUM_COLUMN", "spectrum")
 # Pool
 POOL_SIZE = int(os.getenv("POOL_SIZE", "500"))
 POOL_SEED = int(os.getenv("POOL_SEED", "42"))
-PLOT_PREFETCH_COUNT = int(os.getenv("PLOT_PREFETCH_COUNT", "4"))
+PLOT_PREFETCH_COUNT = int(os.getenv("PLOT_PREFETCH_COUNT", "1"))
 
 # Plot cache
 PLOT_CACHE_DIR = os.getenv("PLOT_CACHE_DIR", "cache/plots")
