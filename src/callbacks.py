@@ -12,7 +12,7 @@ from dash.exceptions import PreventUpdate
 from src import annotations
 from src.hf_logging import log_annotation_event
 from src.spectrum_data import (
-    ensure_plot, get_filtered_pool, find_by_object_id,
+    ensure_plot, get_display_name, get_filtered_pool, find_by_object_id,
     is_plot_cached, fetch_spectra_for_indices, cancel_fetch,
     is_full_metadata_ready, get_full_metadata_count,
 )
@@ -79,7 +79,7 @@ def register_callbacks(app):
     )
     def initial_load(_):
         session_id = uuid.uuid4().hex
-        idx = annotations.select_next_spectrum()
+        idx = annotations.select_next_spectrum(session_id=session_id)
         ensure_plot(idx)
         stats = annotations.get_stats()
         recent = annotations.get_recent()
@@ -153,11 +153,12 @@ def register_callbacks(app):
             "log_type": "annotation",
             "session_id": session_id,
             "spectrum_index": current_idx,
+            "spectrum_name": get_display_name(current_idx),
             "category": category,
         })
 
         # Next spectrum (with filters)
-        next_idx = annotations.select_next_spectrum(filters=active_filters)
+        next_idx = annotations.select_next_spectrum(filters=active_filters, session_id=session_id)
         ensure_plot(next_idx)
         stats = annotations.get_stats()
         recent = annotations.get_recent()
@@ -205,13 +206,14 @@ def register_callbacks(app):
         [
             State("current-spectrum", "data"),
             State("active-filters", "data"),
+            State("session-id", "data"),
         ],
         prevent_initial_call=True,
     )
-    def handle_skip(n_clicks, current_idx, active_filters):
+    def handle_skip(n_clicks, current_idx, active_filters, session_id):
         if not n_clicks:
             raise PreventUpdate
-        next_idx = annotations.select_next_spectrum(filters=active_filters or {})
+        next_idx = annotations.select_next_spectrum(filters=active_filters or {}, session_id=session_id or "")
         ensure_plot(next_idx)
         if not is_plot_cached(next_idx):
             threading.Thread(
@@ -294,7 +296,7 @@ def register_callbacks(app):
         ).start()
 
         # Show a spectrum that's already cached, or the first one to fetch
-        next_idx = annotations.select_next_spectrum(filters=filters)
+        next_idx = annotations.select_next_spectrum(filters=filters, session_id="")
         ensure_plot(next_idx)
 
         count_label = f"{count}{source_label} spectra"

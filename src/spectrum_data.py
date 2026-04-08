@@ -326,7 +326,7 @@ def _generate_plot(idx: int, row: dict) -> bytes:
     ax.set_title(title, fontsize=14, fontweight="bold", color="white", pad=10)
 
     # Axes styling
-    ax.set_xlabel("Wavelength (Å)", fontsize=12, color="#8899aa")
+    ax.set_xlabel("Observed Wavelength (Å)", fontsize=12, color="#8899aa")
     ax.set_ylabel("Flux", fontsize=12, color="#8899aa")
     ax.tick_params(colors="#667788", labelsize=9)
     ax.grid(True, alpha=0.08, color="white")

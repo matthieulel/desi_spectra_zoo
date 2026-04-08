@@ -606,7 +606,15 @@ def create_filter_panel():
 
                 # Redshift range
                 html.Div([
-                    html.Div("Redshift (z)", className="filter-label"),
+                    html.Div("Redshift range (z)", className="filter-label"),
+                    html.Div(
+                        "Select spectra within this redshift range",
+                        style={
+                            "fontSize": "0.65rem",
+                            "color": "rgba(255,255,255,0.3)",
+                            "marginBottom": "6px",
+                        },
+                    ),
                     dcc.RangeSlider(
                         id="filter-z-range",
                         min=z_min_val,
@@ -735,6 +743,20 @@ def create_layout():
                     html.Div("DESI Spectra Zoo", className="app-title text-center"),
                     html.Div("EXPERT SPECTRUM ANNOTATION",
                              className="app-tagline text-center mt-1"),
+                    html.Div(
+                        "Select representative & interesting spectra to build a Gold dataset across all populations. Skip ordinary or featureless spectra — keep the exceptional ones.",
+                        style={
+                            "fontFamily": "'Outfit', sans-serif",
+                            "fontSize": "0.75rem",
+                            "fontWeight": "400",
+                            "color": "rgba(255,213,79,0.55)",
+                            "letterSpacing": "0.5px",
+                            "marginTop": "8px",
+                            "maxWidth": "600px",
+                            "marginLeft": "auto",
+                            "marginRight": "auto",
+                        },
+                    ),
                     html.Div(
                         "Classify each spectrum  •  Keys 1-5 to annotate  •  S to skip",
                         style={

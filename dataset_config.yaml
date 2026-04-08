@@ -29,10 +29,15 @@ filters:
 # Fields: id (unique key), label (display text), icon (FontAwesome 5), color
 # ---------------------------------------------------------------------------
 annotation_categories:
-  - id: "galaxy"
-    label: "Galaxy"
+  - id: "galaxy_sf"
+    label: "Galaxy – Star Forming"
     icon: "fa-circle"
     color: "#42a5f5"
+
+  - id: "galaxy_q"
+    label: "Galaxy – Quiescent"
+    icon: "fa-circle"
+    color: "#26c6da"
 
   - id: "star"
     label: "Star"
@@ -44,12 +49,7 @@ annotation_categories:
     icon: "fa-bolt"
     color: "#ef5350"
 
-  - id: "interesting"
-    label: "Interesting"
-    icon: "fa-gem"
-    color: "#ab47bc"
-
   - id: "bad_data"
-    label: "Bad Data"
+    label: "Bad / Featureless"
     icon: "fa-times-circle"
     color: "#78909c"

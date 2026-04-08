@@ -18,7 +18,7 @@ scheduler = None
 feedback_file = None
 
 if HF_LOG_REPO_ID:
-    feedback_file = Path("logs") / f"annotations_{uuid.uuid4().hex}.jsonl"
+    feedback_file = Path("logs") / "annotations.jsonl"
     feedback_folder = feedback_file.parent
     feedback_folder.mkdir(parents=True, exist_ok=True)
 

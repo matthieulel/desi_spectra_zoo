@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import random
+import time
 import threading
 import logging
 from datetime import datetime
@@ -23,9 +24,13 @@ logger = logging.getLogger(__name__)
 STATE_DIR = Path("state")
 STATE_FILE = STATE_DIR / "annotations.json"
 
+_RESERVATION_TIMEOUT = 120  # seconds before a reservation expires
+
 _lock = threading.Lock()
 _state: AnnotationState | None = None
 _state_scheduler = None
+# {spectrum_index: (session_id, timestamp)}  — transient, not persisted
+_reservations: dict[int, tuple[str, float]] = {}
 
 
 def _get_display_name(row_index: int) -> str:
@@ -99,7 +104,7 @@ def _init_scheduler():
         repo_id=HF_LOG_REPO_ID,
         repo_type="dataset",
         folder_path=STATE_DIR,
-        path_in_repo="state",
+        path_in_repo=".state",
         every=HF_LOG_EVERY_MINUTES,
         token=HF_TOKEN if HF_TOKEN else None,
     )
@@ -130,7 +135,7 @@ def load_state() -> bool:
             local_path = hf_hub_download(
                 repo_id=HF_LOG_REPO_ID,
                 repo_type="dataset",
-                filename="state/annotations.json",
+                filename=".state/annotations.json",
                 token=HF_TOKEN if HF_TOKEN else None,
                 force_download=True,
             )
@@ -206,19 +211,24 @@ def record_annotation(
             raise RuntimeError("Annotation state not initialized")
         if spectrum_index in _state.get_annotated_indices():
             logger.info("Spectrum %d already annotated — skipping", spectrum_index)
+            _reservations.pop(spectrum_index, None)
             return annotation
         _state.add(annotation)
+        _reservations.pop(spectrum_index, None)
     _save_state()
     return annotation
 
 
-def select_next_spectrum(filters: dict | None = None) -> int:
+def select_next_spectrum(filters: dict | None = None, session_id: str = "") -> int:
     """Pick the next spectrum to annotate.
 
     Prefers un-annotated spectra; favours those whose plots are already cached.
     If filters is provided, restricts to matching spectra.
+    Reserves the chosen spectrum so other sessions won't get it.
     """
     from src.spectrum_data import get_filtered_pool, is_plot_cached
+
+    now = time.time()
 
     with _lock:
         if _state is None:
@@ -226,23 +236,45 @@ def select_next_spectrum(filters: dict | None = None) -> int:
         pool = list(_state.pool)
         annotated = _state.get_annotated_indices()
 
+        # Expire stale reservations
+        expired = [idx for idx, (_, ts) in _reservations.items()
+                   if now - ts > _RESERVATION_TIMEOUT]
+        for idx in expired:
+            del _reservations[idx]
+
+        # Indices reserved by *other* sessions
+        reserved_by_others = {
+            idx for idx, (sid, _) in _reservations.items()
+            if sid != session_id
+        }
+
     # Apply filters if any
     if filters:
         pool = get_filtered_pool(filters)
         if not pool:
-            # Fall back to full pool if filters are too restrictive
             with _lock:
                 pool = list(_state.pool) if _state else [0]
 
-    unannotated = [idx for idx in pool if idx not in annotated]
+    unavailable = annotated | reserved_by_others
+    unannotated = [idx for idx in pool if idx not in unavailable]
     if not unannotated:
-        unannotated = pool  # all done — cycle again
+        # All reserved or annotated — fall back to unreserved-but-annotated
+        unannotated = [idx for idx in pool if idx not in annotated]
+    if not unannotated:
+        # Entire pool is annotated — nothing left
+        logger.info("All %d spectra in pool have been annotated!", len(pool))
+        return pool[0] if pool else 0
 
-    # Prefer spectra whose plots are already generated (avoids broken images
-    # while the background thread is still downloading data)
+    # Prefer spectra whose plots are already generated
     cached = [idx for idx in unannotated if is_plot_cached(idx)]
     source = cached if cached else unannotated
-    return random.choice(source)
+    chosen = random.choice(source)
+
+    # Reserve the chosen spectrum for this session
+    with _lock:
+        _reservations[chosen] = (session_id, now)
+
+    return chosen
 
 
 def get_stats() -> dict:
